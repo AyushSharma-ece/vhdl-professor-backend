@@ -164,76 +164,90 @@ def _worker_render(
 ) -> None:
     """Isolated worker process executing validated diagram code."""
     try:
-        # Apply Linux memory/CPU safeguards when running on POSIX containers
+        # Apply Linux CPU safeguard with generous margin for shared 0.1 vCPU containers
         try:
             import resource
 
-            resource.setrlimit(resource.RLIMIT_CPU, (6, 6))
+            resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
         except Exception:
             pass
 
         import math
-        os.environ["MPLBACKEND"] = "Agg"
-        import matplotlib
-
-        matplotlib.use("Agg", force=True)
-        import matplotlib.pyplot as plt
-
-        plt.show = lambda *args, **kwargs: None
-
-        import graphviz
-        import schemdraw
-        import schemdraw.elements as elm
-        import schemdraw.logic as logic
 
         captured: dict[str, Any] = {}
-        orig_drawing_cls = schemdraw.Drawing
-        orig_digraph_cls = graphviz.Digraph
-        orig_graph_cls = graphviz.Graph
+        schemdraw = None
+        elm = None
+        logic = None
+        orig_drawing_cls = None
+        graphviz = None
+        orig_digraph_cls = None
+        orig_graph_cls = None
 
-        class SafeDrawing(orig_drawing_cls):
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                kwargs.pop("file", None)
-                kwargs["show"] = False
-                super().__init__(*args, **kwargs)
-                captured["schemdraw"] = self
+        if diagram_type == "schemdraw":
+            os.environ["MPLBACKEND"] = "Agg"
+            import matplotlib
 
-            def save(self, *args: Any, **kwargs: Any) -> None:
-                # Ignore LLM-supplied file paths inside user code
-                return None
+            matplotlib.use("Agg", force=True)
+            import matplotlib.pyplot as plt
 
-            def draw(self, *args: Any, **kwargs: Any) -> Any:
-                # Force headless rendering without opening GUI windows
-                return orig_drawing_cls.draw(self, show=False)
+            plt.show = lambda *args, **kwargs: None
 
-        class SafeDigraph(orig_digraph_cls):
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                kwargs.pop("directory", None)
-                super().__init__(*args, **kwargs)
-                captured["graphviz"] = self
+            import schemdraw as _schemdraw
+            import schemdraw.elements as _elm
+            import schemdraw.logic as _logic
 
-            def render(self, *args: Any, **kwargs: Any) -> str:
-                return ""
+            schemdraw = _schemdraw
+            elm = _elm
+            logic = _logic
+            orig_drawing_cls = schemdraw.Drawing
 
-            def view(self, *args: Any, **kwargs: Any) -> str:
-                return ""
+            class SafeDrawing(orig_drawing_cls):
+                def __init__(self, *args: Any, **kwargs: Any) -> None:
+                    kwargs.pop("file", None)
+                    kwargs["show"] = False
+                    super().__init__(*args, **kwargs)
+                    captured["schemdraw"] = self
 
-        class SafeGraph(orig_graph_cls):
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                kwargs.pop("directory", None)
-                super().__init__(*args, **kwargs)
-                captured["graphviz"] = self
+                def save(self, *args: Any, **kwargs: Any) -> None:
+                    return None
 
-            def render(self, *args: Any, **kwargs: Any) -> str:
-                return ""
+                def draw(self, *args: Any, **kwargs: Any) -> Any:
+                    return orig_drawing_cls.draw(self, show=False)
 
-            def view(self, *args: Any, **kwargs: Any) -> str:
-                return ""
+            schemdraw.Drawing = SafeDrawing
+        else:
+            import graphviz as _graphviz
 
-        # Expose patched modules cleanly while retaining original class methods for controlled export
-        schemdraw.Drawing = SafeDrawing
-        graphviz.Digraph = SafeDigraph
-        graphviz.Graph = SafeGraph
+            graphviz = _graphviz
+            orig_digraph_cls = graphviz.Digraph
+            orig_graph_cls = graphviz.Graph
+
+            class SafeDigraph(orig_digraph_cls):
+                def __init__(self, *args: Any, **kwargs: Any) -> None:
+                    kwargs.pop("directory", None)
+                    super().__init__(*args, **kwargs)
+                    captured["graphviz"] = self
+
+                def render(self, *args: Any, **kwargs: Any) -> str:
+                    return ""
+
+                def view(self, *args: Any, **kwargs: Any) -> str:
+                    return ""
+
+            class SafeGraph(orig_graph_cls):
+                def __init__(self, *args: Any, **kwargs: Any) -> None:
+                    kwargs.pop("directory", None)
+                    super().__init__(*args, **kwargs)
+                    captured["graphviz"] = self
+
+                def render(self, *args: Any, **kwargs: Any) -> str:
+                    return ""
+
+                def view(self, *args: Any, **kwargs: Any) -> str:
+                    return ""
+
+            graphviz.Digraph = SafeDigraph
+            graphviz.Graph = SafeGraph
 
         safe_builtins = {
             "range": range,
@@ -262,28 +276,29 @@ def _worker_render(
         def safe_import(name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
             if level != 0 or name not in ALLOWED_IMPORTS:
                 raise ImportError(f"Blocked import: {name}")
-            if name == "schemdraw":
-                return schemdraw
-            if name == "schemdraw.elements":
-                return elm if fromlist else schemdraw
-            if name == "schemdraw.logic":
-                return logic if fromlist else schemdraw
-            if name == "graphviz":
-                return graphviz
             if name == "math":
                 return math
+            if diagram_type == "schemdraw":
+                if name == "schemdraw":
+                    return schemdraw
+                if name == "schemdraw.elements":
+                    return elm if fromlist else schemdraw
+                if name == "schemdraw.logic":
+                    return logic if fromlist else schemdraw
+            elif name == "graphviz":
+                return graphviz
             raise ImportError(f"Blocked import: {name}")
 
         safe_builtins["__import__"] = safe_import
 
         env: dict[str, Any] = {
             "__builtins__": safe_builtins,
-            "schemdraw": schemdraw,
-            "elm": elm,
-            "logic": logic,
-            "graphviz": graphviz,
             "math": math,
         }
+        if diagram_type == "schemdraw":
+            env.update({"schemdraw": schemdraw, "elm": elm, "logic": logic})
+        else:
+            env.update({"graphviz": graphviz})
 
         with tempfile.TemporaryDirectory() as tmp_cwd:
             os.chdir(tmp_cwd)
@@ -302,7 +317,7 @@ def _worker_render(
                     raise ValueError("No schemdraw.Drawing object was created.")
                 if getattr(drawing, "fig", None) is None:
                     orig_drawing_cls.draw(drawing, show=False)
-                orig_drawing_cls.save(drawing, str(out_png), dpi=220)
+                orig_drawing_cls.save(drawing, str(out_png), dpi=180)
             else:
                 graph_obj = captured.get("graphviz")
                 if graph_obj is None:
@@ -312,7 +327,7 @@ def _worker_render(
                             break
                 if graph_obj is None:
                     raise ValueError("No graphviz Digraph/Graph object was created.")
-                graph_obj.attr(dpi="220")
+                graph_obj.attr(dpi="180")
                 stem = str(out_png.with_suffix(""))
                 if isinstance(graph_obj, orig_digraph_cls):
                     orig_digraph_cls.render(graph_obj, filename=stem, format="png", cleanup=True)
@@ -329,12 +344,15 @@ def _worker_render(
 def render_diagram_safely(
     code: str,
     diagram_type: str | None = None,
-    timeout_sec: float = 8.0,
+    timeout_sec: float | None = None,
 ) -> DiagramResult:
     """Validate and render schemdraw/graphviz Python code in an isolated subprocess."""
     clean_code = code.strip()
     if not clean_code:
         return DiagramResult(diagram_type="none", code="", image_base64=None, error="Empty diagram code")
+
+    if timeout_sec is None:
+        timeout_sec = float(os.environ.get("DIAGRAM_RENDER_TIMEOUT", "30.0"))
 
     inferred_type = diagram_type
     if not inferred_type:
