@@ -117,9 +117,15 @@ def parse_professor_response(raw_text: str) -> ParsedLLMResponse:
 class DualLLMClient:
     """Supports both Google Gemini API and Groq API with optional automatic fallback."""
 
+    DEFAULT_GEMINI_CANDIDATES = (
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+    )
+
     def __init__(self) -> None:
         self.default_provider = os.environ.get("LLM_PROVIDER", "auto").strip().lower()
-        self.gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        self.gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash").strip()
         self.groq_model = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
 
     def available_providers(self) -> list[str]:
@@ -149,17 +155,30 @@ class DualLLMClient:
             )
         contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_prompt)]))
 
-        response = client.models.generate_content(
-            model=self.gemini_model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=0.25,
-                max_output_tokens=4096,
-            ),
-        )
-        text = response.text or ""
-        return text, self.gemini_model
+        candidates: list[str] = []
+        for m in (self.gemini_model, *self.DEFAULT_GEMINI_CANDIDATES):
+            if m and m not in candidates:
+                candidates.append(m)
+
+        last_err: Exception | None = None
+        for model_name in candidates:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.25,
+                        max_output_tokens=4096,
+                    ),
+                )
+                text = response.text or ""
+                return text, model_name
+            except Exception as exc:
+                logger.warning("Gemini model '%s' failed (%s); trying next candidate.", model_name, exc)
+                last_err = exc
+
+        raise RuntimeError(f"All Gemini candidate models failed: {last_err}")
 
     def _call_groq(
         self,

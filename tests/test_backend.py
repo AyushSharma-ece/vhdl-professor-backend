@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app as backend_app
 from diagram_sandbox import SandboxSecurityError, validate_diagram_ast
-from llm_client import parse_professor_response
+from llm_client import DualLLMClient, parse_professor_response
 from rag_engine import VHDLKnowledgeBase
 
 
@@ -224,3 +224,27 @@ def test_hybrid_faiss_map_and_fts5_fallback() -> None:
             assert len(fts_hits) >= 1
             assert fts_hits[0].chunk_id == 25
         kb.close()
+
+
+def test_gemini_model_fallback_on_404() -> None:
+    calls: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, model: str, contents: object, config: object) -> object:
+            calls.append(model)
+            if model == "gemini-2.5-flash":
+                raise RuntimeError("404 NOT_FOUND: deprecated")
+            return type("Resp", (), {"text": "Answer [Source: Free Range VHDL]"})()
+
+    class FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = FakeModels()
+
+    with (
+        patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "gemini-2.5-flash"}),
+        patch("llm_client.genai.Client", FakeClient),
+    ):
+        llm = DualLLMClient()
+        res = llm.generate("What is std_logic?", "Beginner", None, [], include_diagram=False)
+        assert res["model_used"] == "gemini-3.5-flash"
+        assert calls[:2] == ["gemini-2.5-flash", "gemini-3.5-flash"]
