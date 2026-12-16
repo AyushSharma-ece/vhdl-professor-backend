@@ -120,7 +120,10 @@ class DualLLMClient:
     DEFAULT_GEMINI_CANDIDATES = (
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-flash-latest",
     )
 
     def __init__(self) -> None:
@@ -145,7 +148,8 @@ class DualLLMClient:
         api_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
-        client = genai.Client(api_key=api_key)
+        client_v1 = genai.Client(api_key=api_key)
+        client_beta: genai.Client | None = None
 
         contents: list[types.Content] = []
         for turn in history[-6:]:
@@ -163,7 +167,17 @@ class DualLLMClient:
         last_err: Exception | None = None
         for model_name in candidates:
             try:
-                response = client.models.generate_content(
+                needs_beta = "preview" in model_name or model_name.endswith("-latest")
+                active_client = client_v1
+                if needs_beta:
+                    if client_beta is None:
+                        client_beta = genai.Client(
+                            api_key=api_key,
+                            http_options=types.HttpOptions(api_version="v1beta"),
+                        )
+                    active_client = client_beta
+
+                response = active_client.models.generate_content(
                     model=model_name,
                     contents=contents,
                     config=types.GenerateContentConfig(

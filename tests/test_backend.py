@@ -232,12 +232,13 @@ def test_gemini_model_fallback_on_404() -> None:
     class FakeModels:
         def generate_content(self, model: str, contents: object, config: object) -> object:
             calls.append(model)
-            if model == "gemini-2.5-flash":
-                raise RuntimeError("404 NOT_FOUND: deprecated")
+            if model in ("gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+                raise RuntimeError("503 UNAVAILABLE")
             return type("Resp", (), {"text": "Answer [Source: Free Range VHDL]"})()
 
     class FakeClient:
-        def __init__(self, api_key: str) -> None:
+        def __init__(self, api_key: str, **kwargs: object) -> None:
+            self.kwargs = kwargs
             self.models = FakeModels()
 
     with (
@@ -246,5 +247,11 @@ def test_gemini_model_fallback_on_404() -> None:
     ):
         llm = DualLLMClient()
         res = llm.generate("What is std_logic?", "Beginner", None, [], include_diagram=False)
-        assert res["model_used"] == "gemini-3.5-flash"
-        assert calls[:2] == ["gemini-2.5-flash", "gemini-3.5-flash"]
+        assert res["model_used"] == "gemini-3-flash-preview"
+        assert calls == [
+            "gemini-2.5-flash",
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3-flash-preview",
+        ]
