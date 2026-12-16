@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: vhdl-professor-ai-backend
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: LLM_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GEMINI_EMBED_MODEL
+        value: gemini-embedding-001
+      - key: GEMINI_EMBED_DIM
+        value: "768"
+      - key: GDRIVE_VECTOR_DB_FOLDER_ID
+        value: 1gl1LmXSy5WJam_Qgdgf_CxU86HrcCat3
+      - key: LOCAL_VECTOR_DB_DIR
+        value: /tmp/vhdl_vector_db
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: API_ACCESS_TOKEN
+        sync: false
